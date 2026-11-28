@@ -789,8 +789,16 @@ window.initGraffiti = function initGraffiti() {
   var COLOR_SILVER = { r: 0xC9, g: 0xC9, b: 0xC9, key: 'silver' };
   var strokeColor = null;
 
+  // A press that starts a stroke must never also count as a click on
+  // whatever is under the can (an Archive card, a project card, the
+  // lightbox backdrop): set here, consumed by onClick below, even if
+  // Ctrl was let go before the button.
+  var swallowClick = false;
+
   function onMouseDown(e) {
-    if (!ctrlHeld || e.button !== 0) return;
+    if (e.button !== 0) return;
+    swallowClick = ctrlHeld;
+    if (!ctrlHeld) return;
     // Ctrl+click normally opens a link in a new tab—while in
     // paint mode that would fight with drawing over the nav/
     // actions, so it's deliberately suppressed for the duration.
@@ -804,10 +812,19 @@ window.initGraffiti = function initGraffiti() {
   window.addEventListener('mousedown', onMouseDown);
   function onMouseUp() { isDrawing = false; lastStamp = null; }
   window.addEventListener('mouseup', onMouseUp);
-  // Belt-and-suspenders: a link's own click handler still runs
-  // unless this is stopped too (preventDefault on mousedown alone
-  // doesn't cancel the subsequent click on every browser).
-  function onClick(e) { if (ctrlHeld) e.preventDefault(); }
+  // preventDefault on mousedown doesn't cancel the click that follows,
+  // and preventDefault on the click only stops links: the page's own
+  // click handlers (Vue @click: Archive cards, the lightbox, the home
+  // portrait...) still ran and opened things mid-drawing. So the click
+  // is stopped here, in the capture phase on window, before it reaches
+  // any of them.
+  function onClick(e) {
+    if (!ctrlHeld && !swallowClick) return;
+    swallowClick = false;
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+  }
   window.addEventListener('click', onClick, true);
 
   // Routes each dot to whichever layer actually represents where
