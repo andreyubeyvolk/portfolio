@@ -650,8 +650,20 @@ window.initGraffiti = function initGraffiti() {
   // are fully hidden, then they reappear already blank.
   var CLEAR_EFFECT = window.GRAFFITI_CLEAR_EFFECT === 'wipe' ? 'wipe' : 'fade';
   var clearing = false;
+  // The pending clear's finish, kept reachable so a clear can always be
+  // LANDED even when its animation never gets to end: rAF stops whenever
+  // the window is occluded (alt-tab mid-sweep), and with the old plain
+  // `if (clearing) return` the flag then stayed up forever—every later
+  // Backspace/Space/Escape was silently ignored on that page view.
+  var forceClearFinish = null;
   function clearAll() {
-    if (clearing) return;
+    if (clearing) {
+      // A second erase press while a sweep is (or should be) running:
+      // don't ignore it—complete the pending clear right now. Covers both
+      // the stalled-animation case above and the impatient double-press.
+      if (forceClearFinish) forceClearFinish();
+      return;
+    }
     clearing = true;
     // Whatever nav link/button happened to end up focused during the
     // stroke that triggered this (mousedown/mouseup landing on it while
@@ -662,7 +674,22 @@ window.initGraffiti = function initGraffiti() {
     // now and was never visible to begin with, so animating that
     // would do nothing.
     var visible = [canvas, paneView, filmstripView];
+    var done = false;
+    var backstop;
     var finish = function () {
+      if (done) return;
+      done = true;
+      forceClearFinish = null;
+      clearTimeout(backstop);
+      // Undo whatever stage the animation got to—mask from 'wipe',
+      // opacity from 'fade'—so a forced/backstopped finish can't leave
+      // the canvases half-hidden (a stuck top-left mask would otherwise
+      // swallow future paint too).
+      visible.forEach(function (c) {
+        c.style.webkitMaskImage = '';
+        c.style.maskImage = '';
+        c.style.opacity = '1';
+      });
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       pctx.clearRect(0, 0, paneCanvas.width, paneCanvas.height);
       fctx.clearRect(0, 0, filmstripCanvas.width, filmstripCanvas.height);
@@ -671,14 +698,17 @@ window.initGraffiti = function initGraffiti() {
       blitFilmstrip();
       clearing = false;
     };
+    forceClearFinish = finish;
+    // The animation may never reach its own end (rAF is suspended the
+    // whole time the window is hidden/occluded): whatever happens, the
+    // pixels are gone at most this long after the key press. Invisible
+    // when it fires mid-sweep in a hidden window—there's no one looking.
+    backstop = setTimeout(finish, 1400);
     if (CLEAR_EFFECT === 'wipe') {
       wipeAway(visible, finish);
     } else {
       visible.forEach(function (c) { c.style.opacity = '0'; });
-      setTimeout(function () {
-        finish();
-        visible.forEach(function (c) { c.style.opacity = '1'; });
-      }, 260);
+      setTimeout(finish, 260);
     }
   }
 
