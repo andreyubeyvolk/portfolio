@@ -650,8 +650,20 @@ window.initGraffiti = function initGraffiti() {
   // are fully hidden, then they reappear already blank.
   var CLEAR_EFFECT = window.GRAFFITI_CLEAR_EFFECT === 'wipe' ? 'wipe' : 'fade';
   var clearing = false;
+  // The pending clear's finish, kept reachable so a clear can always be
+  // LANDED even when its animation never gets to end: rAF stops whenever
+  // the window is occluded (alt-tab mid-sweep), and with the old plain
+  // `if (clearing) return` the flag then stayed up forever—every later
+  // Backspace/Space/Escape was silently ignored on that page view.
+  var forceClearFinish = null;
   function clearAll() {
-    if (clearing) return;
+    if (clearing) {
+      // A second erase press while a sweep is (or should be) running:
+      // don't ignore it—complete the pending clear right now. Covers both
+      // the stalled-animation case above and the impatient double-press.
+      if (forceClearFinish) forceClearFinish();
+      return;
+    }
     clearing = true;
     // Whatever nav link/button happened to end up focused during the
     // stroke that triggered this (mousedown/mouseup landing on it while
@@ -662,7 +674,22 @@ window.initGraffiti = function initGraffiti() {
     // now and was never visible to begin with, so animating that
     // would do nothing.
     var visible = [canvas, paneView, filmstripView];
+    var done = false;
+    var backstop;
     var finish = function () {
+      if (done) return;
+      done = true;
+      forceClearFinish = null;
+      clearTimeout(backstop);
+      // Undo whatever stage the animation got to—mask from 'wipe',
+      // opacity from 'fade'—so a forced/backstopped finish can't leave
+      // the canvases half-hidden (a stuck top-left mask would otherwise
+      // swallow future paint too).
+      visible.forEach(function (c) {
+        c.style.webkitMaskImage = '';
+        c.style.maskImage = '';
+        c.style.opacity = '1';
+      });
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       pctx.clearRect(0, 0, paneCanvas.width, paneCanvas.height);
       fctx.clearRect(0, 0, filmstripCanvas.width, filmstripCanvas.height);
@@ -671,14 +698,17 @@ window.initGraffiti = function initGraffiti() {
       blitFilmstrip();
       clearing = false;
     };
+    forceClearFinish = finish;
+    // The animation may never reach its own end (rAF is suspended the
+    // whole time the window is hidden/occluded): whatever happens, the
+    // pixels are gone at most this long after the key press. Invisible
+    // when it fires mid-sweep in a hidden window—there's no one looking.
+    backstop = setTimeout(finish, 1400);
     if (CLEAR_EFFECT === 'wipe') {
       wipeAway(visible, finish);
     } else {
       visible.forEach(function (c) { c.style.opacity = '0'; });
-      setTimeout(function () {
-        finish();
-        visible.forEach(function (c) { c.style.opacity = '1'; });
-      }, 260);
+      setTimeout(finish, 260);
     }
   }
 
@@ -789,8 +819,16 @@ window.initGraffiti = function initGraffiti() {
   var COLOR_SILVER = { r: 0xC9, g: 0xC9, b: 0xC9, key: 'silver' };
   var strokeColor = null;
 
+  // A press that starts a stroke must never also count as a click on
+  // whatever is under the can (an Archive card, a project card, the
+  // lightbox backdrop): set here, consumed by onClick below, even if
+  // Ctrl was let go before the button.
+  var swallowClick = false;
+
   function onMouseDown(e) {
-    if (!ctrlHeld || e.button !== 0) return;
+    if (e.button !== 0) return;
+    swallowClick = ctrlHeld;
+    if (!ctrlHeld) return;
     // Ctrl+click normally opens a link in a new tab—while in
     // paint mode that would fight with drawing over the nav/
     // actions, so it's deliberately suppressed for the duration.
@@ -804,10 +842,19 @@ window.initGraffiti = function initGraffiti() {
   window.addEventListener('mousedown', onMouseDown);
   function onMouseUp() { isDrawing = false; lastStamp = null; }
   window.addEventListener('mouseup', onMouseUp);
-  // Belt-and-suspenders: a link's own click handler still runs
-  // unless this is stopped too (preventDefault on mousedown alone
-  // doesn't cancel the subsequent click on every browser).
-  function onClick(e) { if (ctrlHeld) e.preventDefault(); }
+  // preventDefault on mousedown doesn't cancel the click that follows,
+  // and preventDefault on the click only stops links: the page's own
+  // click handlers (Vue @click: Archive cards, the lightbox, the home
+  // portrait...) still ran and opened things mid-drawing. So the click
+  // is stopped here, in the capture phase on window, before it reaches
+  // any of them.
+  function onClick(e) {
+    if (!ctrlHeld && !swallowClick) return;
+    swallowClick = false;
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+  }
   window.addEventListener('click', onClick, true);
 
   // Routes each dot to whichever layer actually represents where
